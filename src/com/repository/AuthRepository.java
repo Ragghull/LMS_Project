@@ -9,42 +9,57 @@ import com.utility.DBConnection;
 
 import java.sql.*;
 
+// [Concept] Repository layer: the ONLY layer that writes SQL and uses JDBC.
+// Upper layers (DAO, controller) never see SQL, they just get Java objects / lists back.
 public class AuthRepository {
 
     public Role login(String username, String password)  {
 
+        // [Concept] try-with-resources: try(Connection con = ...) closes the connection AUTOMATICALLY at the end,
+        // even if an exception happens (no need to call con.close() ourselves).
         try (Connection con = DBConnection.dbConnect()) {
             // Step 1: Write SQL
+            // [Concept] Stored procedure call syntax: {CALL procName(?,?,?)} - each ? is a parameter (IN or OUT)
             String sql = "{CALL login(?,?,?)}";
             // Stp 2: prepare the statement to execute the query
+            // [Concept] CallableStatement: the JDBC object used to run STORED PROCEDURES
             CallableStatement callableStatement = con.prepareCall(sql);
             // Step 3: give values of parameters ?,?,?
             callableStatement.setString(1, username);
             callableStatement.setString(2, password);
 
+            // [Concept] OUT parameter: the 3rd ? is filled BY the procedure (the role); we must register its type before execute()
             callableStatement.registerOutParameter(3, Types.VARCHAR);
 
             // step 4: execute the query
             callableStatement.execute();
 
             String role = callableStatement.getString(3);
+            // [Concept] Enum.valueOf: converts the text 'ADMIN' into the enum constant Role.ADMIN
             return Role.valueOf(role);
         } catch (SQLException e) {
             // e.printStackTrace();
+            // [Concept] Exception translation: a low-level SQLException becomes our meaningful custom exception
             throw new InvalidCredentialsException("Invalid credentials");
         }
     }
 
+    // [Concept] Transaction: 3 INSERTs (user, contact, learner) must ALL succeed, or NONE are saved.
+    // [Concept] throws SQLException: a checked exception, so the caller (AuthDaoImpl) must handle it
     public void signUp(Learner learner) throws SQLException {
         Connection con = DBConnection.dbConnect();
         try {
             // Step 0. set autocommit=0
+            // [Concept] setAutoCommit(false): MySQL will NOT save each statement alone; it waits for commit()
             con.setAutoCommit(false);
             // Step 1. insert user and read its id given by DB
             String sql = "insert into user(username,password, role, is_active) " +
                     "values (?, ?, ?, ?)";
+            // [Concept] PreparedStatement with ? placeholders: safe from SQL injection and faster (SQL is pre-compiled)
+            // [Concept] RETURN_GENERATED_KEYS: give us back the AUTO_INCREMENT id that MySQL created for this row
             PreparedStatement pstmt = con.prepareStatement(sql, PreparedStatement.RETURN_GENERATED_KEYS);
             User user = learner.getUser();
+            // setXxx(position, value): fills the ? placeholders, counting from 1 (not 0)
             pstmt.setString(1,user.getUsername());
             pstmt.setString(2,user.getPassword());
             pstmt.setString(3,user.getRole().toString());
@@ -76,9 +91,11 @@ public class AuthRepository {
             pstmt.setLong(3, contactId);
 
             pstmt.executeUpdate(); // this is used for insert, update and delete op
+            // [Concept] commit(): all 3 inserts worked, now save them permanently
             con.commit();
         }
         catch(SQLException e){
+            // [Concept] rollback(): something failed, undo every insert done in this transaction (no half data)
             con.rollback();
             throw new RuntimeException(e.getMessage());
         }
